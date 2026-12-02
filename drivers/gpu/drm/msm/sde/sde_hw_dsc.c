@@ -54,7 +54,6 @@ static void sde_hw_dsc_config(struct sde_hw_dsc *hw_dsc,
 		bool ich_reset_override)
 {
 	u32 data;
-	int bpp, lsb;
 	u32 initial_lines = dsc->initial_lines;
 	bool is_cmd_mode = !(mode & BIT(2));
 	struct sde_hw_blk_reg_map *dsc_c = &hw_dsc->hw;
@@ -70,13 +69,8 @@ static void sde_hw_dsc_config(struct sde_hw_dsc *hw_dsc,
 
 	data |= (initial_lines << 20);
 	data |= (dsc->slice_last_group_size << 18);
-	/* bpp is 6.4 format, 4 LSBs bits are for fractional part */
-	lsb = dsc->bpp % 4;
-	bpp = dsc->bpp / 4;
-	bpp *= 4;	/* either 8 or 12 */
-	bpp <<= 4;
-	bpp |= lsb;
-	data |= (bpp << 8);
+	/* bpp is 6.4 format, 4 LSBs are for fractional part */
+	data |= ((u32)dsc->bpp << 12);
 	data |= (dsc->block_pred_enable << 7);
 	data |= (dsc->line_buf_depth << 3);
 	data |= (dsc->enable_422 << 2);
