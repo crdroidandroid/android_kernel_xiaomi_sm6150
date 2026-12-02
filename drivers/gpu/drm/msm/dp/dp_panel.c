@@ -15,6 +15,7 @@
 #define pr_fmt(fmt)	"[drm-dp] %s: " fmt, __func__
 
 #include "dp_panel.h"
+#include <linux/gcd.h>
 #include <drm/drm_fixed.h>
 #include <drm/drm_edid.h>
 
@@ -325,6 +326,8 @@ static void dp_panel_update_tu_timings(struct dp_tu_calc_input *in,
 	hbp_dsc_fp = temp2_fp;
 
 	/* output */
+	/* DSC width above is normalized to 24-bpp (3-byte) transport units. */
+	tu->bpp = 24;
 	tu->pclk_fp = pclk_dsc_fp;
 	tu->lwidth_fp = dwidth_dsc_fp;
 	tu->hbp_relative_to_pclk_fp = hbp_dsc_fp;
@@ -896,7 +899,8 @@ static void dp_panel_calc_tu_parameters(struct dp_panel *dp_panel,
 		in.compress_ratio = 200;
 		break;
 	case MSM_DISPLAY_COMPRESSION_RATIO_3_TO_1:
-		in.compress_ratio = 300;
+		in.compress_ratio = pinfo->bpp * 100 /
+				pinfo->comp_info.dsc_info.bpp;
 		break;
 	default:
 		in.compress_ratio = 100;
@@ -1011,33 +1015,14 @@ static char dp_dsc_rc_range_max_qp_1_1_scr1[][15] = {
 static char dp_dsc_rc_range_bpg_offset[] = {2, 0, 0, -2, -4, -6, -8, -8,
 		-8, -10, -10, -12, -12, -12, -12};
 
-struct dp_dsc_dto_data {
-	enum msm_display_compression_ratio comp_ratio;
-	u32 org_bpp; /* bits */
-	u32 dto_numerator;
-	u32 dto_denominator;
-};
-
-struct dp_dsc_dto_data dto_tbl[] = {
-	{MSM_DISPLAY_COMPRESSION_RATIO_2_TO_1, 24, 1, 2},
-	{MSM_DISPLAY_COMPRESSION_RATIO_2_TO_1, 30, 5, 8},
-	{MSM_DISPLAY_COMPRESSION_RATIO_3_TO_1, 24, 1, 3},
-	{MSM_DISPLAY_COMPRESSION_RATIO_3_TO_1, 30, 5, 12},
-};
-
-static void _dp_panel_get_dto_m_n(enum msm_display_compression_ratio ratio,
-		u32 org_bpp, u32 *dto_n, u32 *dto_d)
+static void dp_panel_dsc_get_dto_m_n(u32 compressed_bpp, u32 *dto_n,
+		u32 *dto_d)
 {
-	u32 idx;
+	/* One DTO output cycle carries six compressed bytes for two input pixels. */
+	u32 divisor = gcd(compressed_bpp, 24);
 
-	for (idx = 0; idx < ARRAY_SIZE(dto_tbl); idx++) {
-		if (ratio == dto_tbl[idx].comp_ratio &&
-				org_bpp == dto_tbl[idx].org_bpp) {
-			*dto_n = dto_tbl[idx].dto_numerator;
-			*dto_d = dto_tbl[idx].dto_denominator;
-			return;
-		}
-	}
+	*dto_n = compressed_bpp / divisor;
+	*dto_d = 24 / divisor;
 }
 
 static int dp_panel_dsc_create_pps_buf_cmd(struct msm_display_dsc_info *dsc,
@@ -1182,8 +1167,7 @@ static void dp_panel_dsc_prepare_pps_packet(struct dp_panel *dp_panel)
 	}
 }
 
-static void _dp_panel_dsc_get_num_extra_pclk(struct msm_display_dsc_info *dsc,
-				enum msm_display_compression_ratio ratio)
+static void _dp_panel_dsc_get_num_extra_pclk(struct msm_display_dsc_info *dsc)
 {
 	unsigned int dto_n = 0, dto_d = 0, remainder;
 	int ack_required, last_few_ack_required, accum_ack;
@@ -1191,7 +1175,7 @@ static void _dp_panel_dsc_get_num_extra_pclk(struct msm_display_dsc_info *dsc,
 	int start, temp, line_width = dsc->pic_width/2;
 	s64 temp1_fp, temp2_fp;
 
-	_dp_panel_get_dto_m_n(ratio, dsc->bpc * 3, &dto_n, &dto_d);
+	dp_panel_dsc_get_dto_m_n(dsc->bpp, &dto_n, &dto_d);
 
 	ack_required = dsc->pclk_per_line;
 
@@ -1267,16 +1251,11 @@ static void _dp_panel_dsc_bw_overhead_calc(struct dp_panel *dp_panel,
 
 static void dp_panel_dsc_pclk_param_calc(struct dp_panel *dp_panel,
 		struct msm_display_dsc_info *dsc,
-		enum msm_display_compression_ratio ratio,
 		struct dp_display_mode *dp_mode)
 {
 	int slice_per_pkt, slice_per_intf, intf_width;
 	int bytes_in_slice, total_bytes_per_intf;
-	int comp_ratio;
-	s64 temp1_fp, temp2_fp;
-	s64 numerator_fp, denominator_fp;
-	s64 dsc_byte_count_fp;
-	u32 dsc_byte_count, temp1, temp2;
+	u32 total_bytes_with_padding;
 
 	intf_width = dp_mode->timing.h_active;
 	if (!dsc || !dsc->slice_width || !dsc->slice_per_pkt ||
@@ -1296,40 +1275,14 @@ static void dp_panel_dsc_pclk_param_calc(struct dp_panel *dp_panel,
 	dsc->bytes_per_pkt = bytes_in_slice * slice_per_pkt;
 	dsc->pkt_per_line = slice_per_intf / slice_per_pkt;
 
-	switch (ratio) {
-	case MSM_DISPLAY_COMPRESSION_RATIO_2_TO_1:
-		comp_ratio = 200;
-		break;
-	case MSM_DISPLAY_COMPRESSION_RATIO_3_TO_1:
-		comp_ratio = 300;
-		break;
-	default:
-		comp_ratio = 100;
-		break;
-	}
+	total_bytes_with_padding = roundup(total_bytes_per_intf, 3);
+	dsc->eol_byte_num = total_bytes_with_padding - total_bytes_per_intf;
+	dsc->pclk_per_line = DIV_ROUND_UP(total_bytes_per_intf, 6);
 
-	temp1_fp = drm_fixp_from_fraction(comp_ratio, 100);
-	temp2_fp = drm_fixp_from_fraction(slice_per_pkt * 8, 1);
-	denominator_fp = drm_fixp_mul(temp1_fp, temp2_fp);
-	numerator_fp = drm_fixp_from_fraction(intf_width * dsc->bpc * 3, 1);
-	dsc_byte_count_fp = drm_fixp_div(numerator_fp, denominator_fp);
-	dsc_byte_count = drm_fixp2int_ceil(dsc_byte_count_fp);
-
-	temp1 = dsc_byte_count * slice_per_intf;
-	temp2 = temp1;
-	if (temp1 % 3 != 0)
-		temp1 += 3 - (temp1 % 3);
-
-	dsc->eol_byte_num = temp1 - temp2;
-
-	temp1_fp = drm_fixp_from_fraction(slice_per_intf, 6);
-	temp2_fp = drm_fixp_mul(dsc_byte_count_fp, temp1_fp);
-	dsc->pclk_per_line = drm_fixp2int_ceil(temp2_fp);
-
-	_dp_panel_dsc_get_num_extra_pclk(dsc, ratio);
+	_dp_panel_dsc_get_num_extra_pclk(dsc);
 	dsc->pclk_per_line--;
 
-	_dp_panel_dsc_bw_overhead_calc(dp_panel, dsc, dp_mode, dsc_byte_count);
+	_dp_panel_dsc_bw_overhead_calc(dp_panel, dsc, dp_mode, bytes_in_slice);
 }
 
 static void dp_panel_dsc_populate_static_params(
@@ -1347,7 +1300,7 @@ static void dp_panel_dsc_populate_static_params(
 	int ratio_index, mod_offset;
 
 	dsc->version = 0x11;
-	dsc->scr_rev = 0;
+	dsc->scr_rev = 1;
 	dsc->rc_model_size = 8192;
 
 	if (dsc->version == 0x11 && dsc->scr_rev == 0x1)
@@ -1562,7 +1515,8 @@ static int dp_panel_dsc_prepare_basic_params(
 		comp_info->dsc_info.slice_height = 15;
 
 	comp_info->dsc_info.bpc = dp_mode->timing.bpp / 3;
-	comp_info->dsc_info.bpp = comp_info->dsc_info.bpc;
+	/* Match the driver's DSC_{8,10,12}BPC_8BPP rate-control tables. */
+	comp_info->dsc_info.bpp = min_t(int, comp_info->dsc_info.bpc, 8);
 	comp_info->dsc_info.full_frame_slices =
 		DIV_ROUND_UP(dp_mode->timing.h_active, slice_width);
 
@@ -1962,7 +1916,9 @@ static u32 dp_panel_get_supported_bpp(struct dp_panel *dp_panel,
 	data_rate_khz = link_info->num_lanes * link_info->rate * 8;
 
 	while (bpp > min_supported_bpp) {
-		if (mode_pclk_khz * bpp <= data_rate_khz)
+		u32 effective_bpp = dp_panel->dsc_en ?
+			min_t(u32, bpp / 3, 8) : bpp;
+		if (mode_pclk_khz * effective_bpp <= data_rate_khz)
 			break;
 		bpp -= 6;
 	}
@@ -2285,7 +2241,7 @@ static void dp_panel_config_dsc(struct dp_panel *dp_panel, bool enable)
 		dsc->dsc_en = true;
 		dsc->dto_en = true;
 
-		_dp_panel_get_dto_m_n(comp_info->comp_ratio, pinfo->bpp,
+		dp_panel_dsc_get_dto_m_n(comp_info->dsc_info.bpp,
 				&dsc->dto_n, &dsc->dto_d);
 	} else {
 		dsc->dsc_en = false;
@@ -2566,8 +2522,9 @@ static void dp_panel_config_ctrl(struct dp_panel *dp_panel)
 	config |= (2 << 13); /* Default-> LSCLK DIV: 1/4 LCLK  */
 	config |= (0 << 11); /* RGB */
 
+	/* Compressed DSC streams cross the DP link packer as 24/48-bit bytes. */
 	tbd = panel->link->get_test_bits_depth(panel->link,
-			dp_panel->pinfo.bpp);
+			dp_panel->dsc_en ? 24 : dp_panel->pinfo.bpp);
 
 	if (tbd == DP_TEST_BIT_DEPTH_UNKNOWN)
 		tbd = DP_TEST_BIT_DEPTH_8;
@@ -2801,7 +2758,6 @@ static void dp_panel_convert_to_dp_mode(struct dp_panel *dp_panel,
 		dp_panel_dsc_populate_static_params(&comp_info->dsc_info);
 		dp_panel_dsc_pclk_param_calc(dp_panel,
 				&comp_info->dsc_info,
-				comp_info->comp_ratio,
 				dp_mode);
 	}
 	dp_mode->fec_overhead_fp = dp_panel->fec_overhead_fp;
