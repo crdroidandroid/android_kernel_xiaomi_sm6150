@@ -1943,6 +1943,8 @@ skip_edid:
 	dp_panel->fec_feature_enable = panel->parser->fec_feature_enable;
 
 	dp_panel_read_sink_dsc_caps(dp_panel);
+	if (dp_panel->dsc_en)
+		dp_panel->widebus_en = true;
 end:
 	return rc;
 }
