@@ -1213,6 +1213,18 @@ static void dp_ctrl_off(struct dp_ctrl *dp_ctrl)
 	if (!ctrl->power_on)
 		return;
 
+	if (ctrl->fec_mode) {
+		const unsigned int fec_cfg_dpcd = 0x120;
+
+		if (!atomic_read(&ctrl->aborted))
+			drm_dp_dpcd_writeb(ctrl->aux->drm_aux,
+					DP_DSC_ENABLE, 0x0);
+		ctrl->catalog->fec_config(ctrl->catalog, false);
+		if (!atomic_read(&ctrl->aborted))
+			drm_dp_dpcd_writeb(ctrl->aux->drm_aux,
+					fec_cfg_dpcd, 0x0);
+	}
+
 	dp_ctrl_configure_source_link_params(ctrl, false);
 	ctrl->catalog->reset(ctrl->catalog);
 

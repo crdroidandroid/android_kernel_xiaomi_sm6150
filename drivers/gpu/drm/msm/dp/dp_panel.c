@@ -2317,7 +2317,9 @@ static int dp_panel_init_panel_info(struct dp_panel *dp_panel)
 	*/
 	usleep_range(1000, 2000);
 
-	drm_dp_link_probe(panel->aux->drm_aux, &dp_panel->link_info);
+	/* Preserve extended DPCD link_info across live modeset and resume. */
+	if (!dp_panel->link_info.rate)
+		drm_dp_link_probe(panel->aux->drm_aux, &dp_panel->link_info);
 end:
 	return rc;
 }
@@ -2348,6 +2350,7 @@ static int dp_panel_deinit_panel_info(struct dp_panel *dp_panel, u32 flags)
 
 	dp_panel_set_stream_info(dp_panel, DP_STREAM_MAX, 0, 0, 0, 0);
 	memset(&dp_panel->pinfo, 0, sizeof(dp_panel->pinfo));
+	memset(&dp_panel->link_info, 0, sizeof(dp_panel->link_info));
 	memset(&hdr->hdr_meta, 0, sizeof(hdr->hdr_meta));
 	panel->panel_on = false;
 
