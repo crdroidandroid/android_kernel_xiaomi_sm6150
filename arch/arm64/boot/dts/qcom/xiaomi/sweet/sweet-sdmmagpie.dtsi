@@ -998,3 +998,9 @@ And public attribution of xiaomi platforms(like F3 and so and)
 	spm-level = <3>;
 	rpm-level = <3>;
 };
+
+&ramoops_mem {
+	record-size = <0x100000>;
+	console-size = <0x200000>;
+	pmsg-size = <0x100000>;
+};
